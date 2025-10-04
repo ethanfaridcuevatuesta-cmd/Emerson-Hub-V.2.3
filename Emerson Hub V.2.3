@@ -1,0 +1,484 @@
+-- Emerson Hub V2.3 (LocalScript, cliente)
+-- V2.3: conserva exactamente la UI / opciones del v1.8 (sin cambiar su layout),
+-- elimina Aimbot, optimiza SpeedBoost, y reemplaza Highest Value por un detector MUY exhaustivo.
+-- Si no hay "datos reales" detectables, crea datos simulados en múltiples carpetas y nombres
+-- para garantizar que puedas ver cómo funciona el Highest Value. Muestra confirmación
+-- abajo-derecha cuando cambia el highest. Pegar en StarterPlayerScripts o ejecutar en executor.
+
+-- ---------- CONFIG ----------
+local AUTO_CREATE_SIMULATED = true     -- si no hay candidatos reales, el script generará simulados
+local SIMULATED_COUNT = 18            -- cuántos objetos simulados crear (puedes aumentar)
+local SCAN_INTERVAL = 0.9             -- cada cuánto tiempo se escanea cuando Highest ON
+local BILLBOARD_NAME = "Emerson_HighestBB_v2_3"
+local CONFIRM_DURATION = 2.6
+
+-- Lista EXTENSA de nombres/alias a probar (attributes, children, descendants)
+local VALUE_NAMES = {
+    "ValuePerSecond","CashPerSecond","MoneyPerSecond","IncomePerSecond","EarningsPerSecond",
+    "RewardPerSecond","YieldPerSecond","RatePerSecond","DPS","ValuePerTick","Income","Rate",
+    "CashRate","MoneyRate","IncomeRate","Earnings","Generation","ProducePerSecond",
+    "PerSecond","PerTick","PerMinute","MoneyPerTick","CashPerTick","GainPerSecond",
+    "ProfitPerSecond","MoneyGeneration","ValueRate","OutputRate","CoinsPerSecond","CoinsPerTick",
+    "RewardRate","ProductionRate","SpawnRate","EarnRate","GainRate","CurrencyPerSecond"
+}
+
+local OWNER_NAMES = {"OwnerUserId","OwnerId","Owner","OwnerUser","Owner_PlayerId","OwnerUser"}
+
+-- carpetas a priorizar para buscar; si el script no puede ver server folders, se genera simulados ahí
+local PRIORITY_FOLDERS = {
+    workspace, -- preferible
+    game:GetService("ReplicatedStorage"),
+    game:GetService("StarterPlayer"),
+    game:GetService("Lighting")
+}
+
+-- ---------- util y rebind ----------
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+local char, humanoid, rootPart
+local function bindCharacter(c)
+    char = c
+    humanoid = c:FindFirstChildOfClass("Humanoid") or c:WaitForChild("Humanoid")
+    rootPart = c:FindFirstChild("HumanoidRootPart") or c:WaitForChild("HumanoidRootPart")
+    -- reapply speed if active
+    if _G.Emerson_SpeedBoost_Active and humanoid then
+        pcall(function() humanoid.WalkSpeed = 48 end)
+    end
+end
+if LocalPlayer.Character then bindCharacter(LocalPlayer.Character) end
+LocalPlayer.CharacterAdded:Connect(bindCharacter)
+
+-- safe print wrapper
+local function safePrint(...) pcall(print, ...) end
+
+-- ---------- UI creation (identical v1.8 visual/layout) ----------
+-- We'll re-create the UI exactly like v1.8. (Only Highest Value logic & confirmation differ)
+local function createUI_V1_8()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "EmersonHub_v2_3"
+    gui.ResetOnSpawn = false
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame", gui)
+    frame.Name = "MainFrame"
+    frame.Size = UDim2.new(0, 260, 0, 300)
+    frame.Position = UDim2.new(0.35, 0, 0.22, 0)
+    frame.BackgroundColor3 = Color3.fromRGB(255,255,255)
+    frame.BorderSizePixel = 0
+    local rc = Instance.new("UICorner", frame); rc.CornerRadius = UDim.new(0,8)
+
+    local titleBar = Instance.new("Frame", frame)
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1,0,0,36)
+    titleBar.Position = UDim2.new(0,0,0,0)
+    titleBar.BackgroundTransparency = 1
+
+    local titleLabel = Instance.new("TextLabel", titleBar)
+    titleLabel.Size = UDim2.new(0.85,0,1,0)
+    titleLabel.Position = UDim2.new(0,6,0,0)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Font = Enum.Font.Gotham
+    titleLabel.TextScaled = true
+    titleLabel.Text = "🦷 Emerson Hub — v2.3"
+    titleLabel.TextColor3 = Color3.fromRGB(0,0,0)
+    titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+    local toothBtn = Instance.new("TextButton", titleBar)
+    toothBtn.Size = UDim2.new(0.14, -8, 0.9, 0)
+    toothBtn.Position = UDim2.new(0.86, 4, 0.05, 0)
+    toothBtn.Text = "🦷"; toothBtn.Font = Enum.Font.SourceSans; toothBtn.TextScaled = true; toothBtn.BackgroundTransparency = 1
+
+    local miniBtn = Instance.new("TextButton", gui)
+    miniBtn.Name = "MiniBtn"
+    miniBtn.Size = UDim2.new(0, 44, 0, 44)
+    miniBtn.Position = UDim2.new(0.35, 0, 0.22, 0)
+    miniBtn.Text = "🦷"
+    miniBtn.Font = Enum.Font.SourceSans
+    miniBtn.TextScaled = true
+    miniBtn.BackgroundTransparency = 0.2
+    miniBtn.Visible = false
+    local miniRC = Instance.new("UICorner", miniBtn); miniRC.CornerRadius = UDim.new(0,8)
+
+    local Scroll = Instance.new("ScrollingFrame", frame)
+    Scroll.Name = "OptionsScroll"
+    Scroll.Size = UDim2.new(1, -16, 1, -56)
+    Scroll.Position = UDim2.new(0,8,0,40)
+    Scroll.BackgroundTransparency = 1
+    Scroll.ScrollBarThickness = 6
+    local layout = Instance.new("UIListLayout", Scroll); layout.Padding = UDim.new(0,8); layout.SortOrder = Enum.SortOrder.LayoutOrder
+    local pad = Instance.new("UIPadding", Scroll); pad.PaddingLeft = UDim.new(0,6); pad.PaddingRight = UDim.new(0,6); pad.PaddingTop = UDim.new(0,6)
+
+    -- rainbow driver
+    local rainbow = {h = 0, col = Color3.fromRGB(255,0,0)}
+    task.spawn(function()
+        while true do
+            rainbow.h = (rainbow.h + 3) % 360
+            rainbow.col = Color3.fromHSV(rainbow.h/360, 1, 1)
+            task.wait(0.04)
+        end
+    end)
+
+    local function CreateOption(name, callback)
+        local rect = Instance.new("Frame", Scroll)
+        rect.Name = "OptRect_"..name:gsub("%s+","")
+        rect.Size = UDim2.new(1,0,0,36)
+        rect.BackgroundColor3 = Color3.fromRGB(119,136,153)
+        rect.BorderSizePixel = 0
+        local rcc = Instance.new("UICorner", rect); rcc.CornerRadius = UDim.new(0,6)
+        local stroke = Instance.new("UIStroke", rect); stroke.Thickness = 2
+        local btn = Instance.new("TextButton", rect)
+        btn.Size = UDim2.new(1,-8,1,-8); btn.Position = UDim2.new(0,4,0,4)
+        btn.BackgroundTransparency = 1
+        btn.Font = Enum.Font.SourceSans
+        btn.TextScaled = true
+        btn.Text = name
+        btn.TextColor3 = rainbow.col
+        btn.AutoButtonColor = true
+        if callback then btn.MouseButton1Click:Connect(function() pcall(callback) end) end
+        task.spawn(function()
+            while rect.Parent do
+                stroke.Color = rainbow.col
+                if btn.Parent then btn.TextColor3 = rainbow.col end
+                task.wait(0.04)
+            end
+        end)
+        return rect, btn
+    end
+
+    -- draggable behavior
+    local dragging, dragStart, startPos
+    titleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    game:GetService("UserInputService").InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+
+    local minimized = false
+    local function minimize() minimized = true; frame.Visible = false; miniBtn.Position = frame.Position; miniBtn.Visible = true end
+    local function restore() minimized = false; frame.Visible = true; miniBtn.Visible = false end
+    toothBtn.MouseButton1Click:Connect(function() if minimized then restore() else minimize() end end)
+    miniBtn.MouseButton1Click:Connect(function() restore() end)
+
+    return {
+        Gui = gui,
+        Frame = frame,
+        Scroll = Scroll,
+        CreateOption = CreateOption,
+        ShowMessage = function(txt) 
+            -- simple wrapper using bottom-right confirmation for consistency
+            local guiRoot = LocalPlayer:WaitForChild("PlayerGui")
+            local holder = guiRoot:FindFirstChild("Emerson_HighestConfirm")
+            if holder then holder:Destroy() end
+            holder = Instance.new("ScreenGui", guiRoot)
+            holder.Name = "Emerson_HighestConfirm"
+            holder.ResetOnSpawn = false
+            local frame2 = Instance.new("Frame", holder)
+            frame2.Size = UDim2.new(0, 320, 0, 36)
+            frame2.Position = UDim2.new(1, -340, 1, -70) -- abajo-derecha
+            frame2.BackgroundColor3 = Color3.fromRGB(0,0,0)
+            frame2.BackgroundTransparency = 0.35
+            local rc2 = Instance.new("UICorner", frame2); rc2.CornerRadius = UDim.new(0,6)
+            local lbl2 = Instance.new("TextLabel", frame2)
+            lbl2.Size = UDim2.new(1,-12,1,0); lbl2.Position = UDim2.new(0,6,0,0)
+            lbl2.BackgroundTransparency = 1; lbl2.Font = Enum.Font.Gotham; lbl2.TextScaled = true; lbl2.TextColor3 = Color3.new(1,1,1)
+            lbl2.Text = txt
+            task.delay(CONFIRM_DURATION, function() if holder and holder.Parent then holder:Destroy() end end)
+        end
+    }
+end
+
+local UI = createUI_V1_8()
+
+-- ---------- Mantener EXACTAMENTE las opciones anteriores (sin cambiar apariencia ni texto) ----------
+-- We will implement the same option names and their logic, but optimize SpeedBoost to not force repeatedly.
+
+local savedPos = nil
+local multiJumpEnabled = false
+local jumps = 0
+local maxJumps = 3
+local speedBoostEnabled = false
+local noclipEnabled = false
+local highestEnabled = false
+
+-- Helper: safe ShowMessage compatible with previous interface (keeps messages in same style)
+local function LocalShow(msg)
+    UI.ShowMessage(msg)
+end
+
+-- Create options without altering layout
+UI.CreateOption("Guardar TP 1", function()
+    if rootPart and rootPart.CFrame then
+        savedPos = rootPart.CFrame
+        LocalShow("📍 TP 1 guardado")
+    else
+        LocalShow("⚠️ No se pudo guardar posición")
+    end
+end)
+
+UI.CreateOption("Ir a TP 1", function()
+    if savedPos and rootPart then
+        pcall(function() rootPart.CFrame = savedPos end)
+        LocalShow("✅ Teletransportado a TP 1")
+    else
+        LocalShow("⚠️ No hay TP guardado")
+    end
+end)
+
+UI.CreateOption("Multi Jump", function()
+    multiJumpEnabled = not multiJumpEnabled
+    LocalShow(multiJumpEnabled and "🟢 Multi Jump activado" or "🔴 Multi Jump desactivado")
+end)
+
+-- SpeedBoost: only toggle when user clicks; do NOT force-change walkspeed on every loop.
+_G.Emerson_SpeedBoost_Active = false
+UI.CreateOption("Speed Boost", function()
+    speedBoostEnabled = not speedBoostEnabled
+    _G.Emerson_SpeedBoost_Active = speedBoostEnabled
+    if speedBoostEnabled then
+        if humanoid then pcall(function() humanoid.WalkSpeed = 48 end) end
+        LocalShow("🟢 Speed Boost activado")
+    else
+        if humanoid then pcall(function() humanoid.WalkSpeed = 16 end) end
+        LocalShow("🔴 Speed Boost desactivado")
+    end
+end)
+
+UI.CreateOption("Noclip", function()
+    noclipEnabled = not noclipEnabled
+    LocalShow(noclipEnabled and "🟢 Noclip activado" or "🔴 Noclip desactivado")
+end)
+
+-- Aimbot REMOVED: do not recreate row.
+
+-- ---------- Highest Value (V2.3) - Exhaustive local scanner + simulators ----------
+local currentHighestInst = nil
+local currentBB = nil
+
+-- Helper utilities for detection
+local function tryGetAttrNumber(inst, name)
+    if not inst or not inst.GetAttribute then return nil end
+    local ok, val = pcall(function() return inst:GetAttribute(name) end)
+    if ok and type(val) == "number" then return val end
+    return nil
+end
+
+local function tryGetChildNumber(inst, name)
+    if not inst then return nil end
+    local c = inst:FindFirstChild(name)
+    if c and (c:IsA("NumberValue") or c:IsA("IntValue")) and type(c.Value) == "number" then return c.Value end
+    if c and c:IsA("StringValue") then local n = tonumber(c.Value) if n then return n end end
+    return nil
+end
+
+local function scanValueNamesOnInstance(inst)
+    if not inst then return nil, nil end
+    -- 1: attributes
+    for _,n in ipairs(VALUE_NAMES) do
+        local v = tryGetAttrNumber(inst, n)
+        if v then return v, n end
+    end
+    -- 2: direct children named
+    for _,n in ipairs(VALUE_NAMES) do
+        local v = tryGetChildNumber(inst, n)
+        if v then return v, n end
+    end
+    -- 3: descendant children with names
+    for _,d in pairs(inst:GetDescendants()) do
+        if (d:IsA("NumberValue") or d:IsA("IntValue")) and table.find(VALUE_NAMES, d.Name) and type(d.Value) == "number" then
+            return d.Value, d.Name
+        end
+        if d:IsA("StringValue") and table.find(VALUE_NAMES, d.Name) then
+            local n = tonumber(d.Value)
+            if n then return n, d.Name end
+        end
+    end
+    -- 4: attributes on descendants
+    for _,d in pairs(inst:GetDescendants()) do
+        if d.GetAttribute then
+            for _,n in ipairs(VALUE_NAMES) do
+                local ok, val = pcall(function() return d:GetAttribute(n) end)
+                if ok and type(val) == "number" then return val, n end
+            end
+        end
+    end
+    -- 5: fallback: any NumberValue/IntValue descendant (first numeric seen)
+    for _,d in pairs(inst:GetDescendants()) do
+        if (d:IsA("NumberValue") or d:IsA("IntValue")) and type(d.Value) == "number" then
+            return d.Value, d.Name
+        end
+    end
+    return nil, nil
+end
+
+local function tryGetOwner(inst)
+    if not inst then return nil end
+    -- attributes
+    for _,n in ipairs(OWNER_NAMES) do
+        local ok, val = pcall(function() return inst:GetAttribute and inst:GetAttribute(n) end)
+        if ok and type(val) == "number" then return val end
+    end
+    -- direct children
+    for _,n in ipairs(OWNER_NAMES) do
+        local c = inst:FindFirstChild(n)
+        if c and (c:IsA("NumberValue") or c:IsA("IntValue")) and type(c.Value) == "number" then return c.Value end
+        if c and c:IsA("StringValue") then local num = tonumber(c.Value) if num then return num end end
+    end
+    -- descendants
+    for _,d in pairs(inst:GetDescendants()) do
+        if (d:IsA("NumberValue") or d:IsA("IntValue")) and table.find(OWNER_NAMES, d.Name) and type(d.Value) == "number" then
+            return d.Value
+        end
+        if d:IsA("StringValue") and table.find(OWNER_NAMES, d.Name) then
+            local num = tonumber(d.Value)
+            if num then return num end
+        end
+    end
+    return nil
+end
+
+local function getDisplayName(inst)
+    if not inst then return "Unknown" end
+    local sv = inst:FindFirstChild("DisplayName")
+    if sv and sv:IsA("StringValue") and sv.Value ~= "" then return sv.Value end
+    local ok, attr = pcall(function() return inst.GetAttribute and inst:GetAttribute("DisplayName") end)
+    if ok and type(attr) == "string" and attr ~= "" then return attr end
+    return inst.Name or "Unknown"
+end
+
+-- create billboard visual
+local function createBillboardOn(inst, text)
+    if not inst or not inst.Parent then return end
+    -- cleanup old
+    if currentBB then
+        pcall(function() currentBB:Destroy() end)
+        currentBB = nil
+        currentHighestInst = nil
+    end
+    local part = nil
+    if inst:IsA("BasePart") then part = inst else
+        if inst.PrimaryPart and inst.PrimaryPart:IsA("BasePart") then part = inst.PrimaryPart end
+        if not part then
+            for _,d in pairs(inst:GetDescendants()) do if d:IsA("BasePart") then part = d; break end end
+        end
+    end
+    if not part then return end
+    local bb = Instance.new("BillboardGui")
+    bb.Name = BILLBOARD_NAME
+    bb.Parent = workspace -- parent to workspace then set adornee; sometimes parent to inst causes issues if inst is not model; PARENT to workspace keeps it visible
+    bb.AlwaysOnTop = true
+    bb.Size = UDim2.new(0,420,0,110)
+    bb.StudsOffset = Vector3.new(0, 5.6, 0)
+    bb.Adornee = part
+    local lbl = Instance.new("TextLabel", bb)
+    lbl.Size = UDim2.new(1,0,1,0)
+    lbl.BackgroundTransparency = 0.15
+    lbl.BackgroundColor3 = Color3.fromRGB(40,38,8)
+    lbl.Font = Enum.Font.GothamBlack
+    lbl.TextScaled = true
+    lbl.TextColor3 = Color3.fromRGB(255,215,0) -- amarillo fuerte
+    lbl.TextStrokeTransparency = 0.2
+    lbl.Text = text or (getDisplayName(inst))
+    local rc = Instance.new("UICorner", lbl); rc.CornerRadius = UDim.new(0,10)
+    currentBB = bb
+    currentHighestInst = inst
+end
+
+local function clearBillboard()
+    if currentBB and currentBB.Parent then pcall(function() currentBB:Destroy() end) end
+    currentBB = nil; currentHighestInst = nil
+end
+
+-- ---------- SIMULATOR (auto-create many candidates locally if none found) ----------
+-- Creates simulated bases across several visible containers with many different possible value-names
+local function createSimulatedData()
+    -- create multiple folders/containers
+    local created = {}
+    local function ensureFolder(parent, name)
+        local f = parent:FindFirstChild(name)
+        if not f then
+            f = Instance.new("Folder"); f.Name = name; f.Parent = parent
+        end
+        return f
+    end
+
+    local targets = {}
+    -- pick several containers accessible to client
+    table.insert(targets, workspace)
+    table.insert(targets, ReplicatedStorage)
+    table.insert(targets, game:GetService("Lighting"))
+    table.insert(targets, LocalPlayer:FindFirstChild("PlayerGui") or workspace) -- ensure somewhere local
+    -- smaller chance duplicates removed; ensure unique
+    local used = {}
+    local added = {}
+    for i,cont in ipairs(targets) do
+        if cont and not used[tostring(cont)] then
+            used[tostring(cont)] = true
+            table.insert(added, cont)
+        end
+    end
+
+    local idx = 0
+    for i=1, SIMULATED_COUNT do
+        idx = idx + 1
+        local cont = added[((i-1) % #added) + 1]
+        local name = "EmersonSimBase_"..i
+        local m = Instance.new("Model")
+        m.Name = name
+        m.Parent = cont
+
+        -- representative part
+        local p = Instance.new("Part")
+        p.Name = "BasePart"
+        p.Size = Vector3.new(6,1,6)
+        p.Position = Vector3.new(math.random(-200,200), 3 + i*0.01, math.random(-200,200))
+        p.Anchored = true
+        p.Parent = m
+
+        -- randomly pick one of the VALUE_NAMES to attach as NumberValue or attribute
+        local nameChoice = VALUE_NAMES[(i % #VALUE_NAMES) + 1] or "ValuePerSecond"
+        if math.random() < 0.55 then
+            local nv = Instance.new("NumberValue")
+            nv.Name = nameChoice
+            -- give wide-scale values (some extremely big to test formatting)
+            local val = (math.random(1, 1000) * (10 ^ math.random(0,6)))
+            nv.Value = val
+            nv.Parent = m
+        else
+            -- use attribute sometimes
+            p:SetAttribute(nameChoice, math.random(1,1000) * (10 ^ math.random(0,6)))
+        end
+
+        -- owner occasionally set to other user to test exclusion
+        if (i % 7) == 0 then
+            local ov = Instance.new("IntValue")
+            ov.Name = OWNER_NAMES[(i % #OWNER_NAMES) + 1] or "OwnerUserId"
+            ov.Value = LocalPlayer.UserId -- some will belong to player, will be excluded by logic
+            ov.Parent = m
+        end
+    end
+
+    safePrint("[Emerson V2.3] Simulated data created across accessible containers.")
+end
+
+-- ---------- SCAN logic exhaustive ----------
+local function scanForHighest()
+    -- gather candidate instances from many places (priority folders first)
+    local candidates = {}
+
+    -- prefer specific DevTestBases if present and accessible
+    local devFolder = workspace:FindFirstChild("DevTestBases
